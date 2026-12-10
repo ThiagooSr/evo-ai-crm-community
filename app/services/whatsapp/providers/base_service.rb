@@ -57,22 +57,101 @@ class Whatsapp::Providers::BaseService
     @last_delivery_error = error_message(response)
   end
 
-  def create_buttons(items)
-    buttons = []
-    items.each do |item|
-      button = { :type => 'reply', 'reply' => { 'id' => item['value'], 'title' => item['title'] } }
-      buttons << button
+  # Meta WhatsApp Cloud API interactive message limits.
+  INTERACTIVE_BODY_MAX_LENGTH = 1024
+  INTERACTIVE_BUTTON_MAX_ITEMS = 3
+  INTERACTIVE_BUTTON_TITLE_MAX_LENGTH = 20
+  INTERACTIVE_BUTTON_ID_MAX_LENGTH = 256
+  INTERACTIVE_LIST_MAX_ITEMS = 10
+  INTERACTIVE_LIST_BUTTON_MAX_LENGTH = 20
+  INTERACTIVE_LIST_SECTION_TITLE_MAX_LENGTH = 24
+  INTERACTIVE_LIST_ROW_TITLE_MAX_LENGTH = 24
+  INTERACTIVE_LIST_ROW_DESC_MAX_LENGTH = 72
+  INTERACTIVE_LIST_ROW_ID_MAX_LENGTH = 200
+
+  def sanitize_interactive_items(raw_items)
+    Array(raw_items).filter_map do |item|
+      next unless item.is_a?(Hash)
+
+      title = (item['title'] || item[:title]).to_s.strip
+      next if title.blank?
+
+      value = (item['value'] || item[:value]).to_s.strip
+      description = (item['description'] || item[:description]).to_s.strip
+
+      entry = { 'title' => title, 'value' => value }
+      entry['description'] = description if description.present?
+      entry
     end
-    buttons
+  end
+
+  def extract_interactive_items(message)
+    attrs = message.content_attributes
+    raw = attrs.is_a?(Hash) ? (attrs['items'] || attrs[:items]) : nil
+    sanitize_interactive_items(raw)
+  end
+
+  def interactive_payload_eligible?(message, items = nil)
+    resolved_items = items || extract_interactive_items(message)
+    body = interactive_body_text(message)
+    resolved_items.any? && body.present? && body.length <= INTERACTIVE_BODY_MAX_LENGTH
+  end
+
+  def create_buttons(items)
+    used_ids = {}
+    items.first(INTERACTIVE_BUTTON_MAX_ITEMS).each_with_index.map do |item, idx|
+      button_id = unique_interactive_id(item['value'], idx + 1, used_ids, INTERACTIVE_BUTTON_ID_MAX_LENGTH)
+      button_title = item['title'].to_s.strip.truncate(INTERACTIVE_BUTTON_TITLE_MAX_LENGTH, omission: '…')
+      { 'type' => 'reply', 'reply' => { 'id' => button_id, 'title' => button_title } }
+    end
   end
 
   def create_rows(items)
-    rows = []
-    items.each do |item|
-      row = { 'id' => item['value'], 'title' => item['title'] }
-      rows << row
+    if items.length > INTERACTIVE_LIST_MAX_ITEMS
+      Rails.logger.warn "[WhatsApp] Interactive list truncated from #{items.length} to #{INTERACTIVE_LIST_MAX_ITEMS} rows"
     end
-    rows
+
+    used_ids = {}
+    items.first(INTERACTIVE_LIST_MAX_ITEMS).each_with_index.map do |item, idx|
+      row_id = unique_interactive_id(item['value'], idx + 1, used_ids, INTERACTIVE_LIST_ROW_ID_MAX_LENGTH)
+      row_title = item['title'].to_s.strip.truncate(INTERACTIVE_LIST_ROW_TITLE_MAX_LENGTH, omission: '…')
+      row = { 'id' => row_id, 'title' => row_title }
+      desc = item['description'].to_s.strip
+      row['description'] = desc.truncate(INTERACTIVE_LIST_ROW_DESC_MAX_LENGTH, omission: '…') if desc.present?
+      row
+    end
+  end
+
+  def unique_interactive_id(raw_value, fallback_index, used_ids, max_length)
+    base = raw_value.to_s.strip
+    base = "opt_#{fallback_index}" if base.blank?
+    candidate = base[0, max_length]
+
+    suffix = 2
+    while used_ids.key?(candidate)
+      tag = "_#{suffix}"
+      candidate = "#{base[0, max_length - tag.length]}#{tag}"
+      suffix += 1
+    end
+
+    used_ids[candidate] = true
+    candidate
+  end
+
+  def format_interactive_fallback_text(message, items)
+    base_text = html_to_whatsapp(message.content.to_s)
+    return base_text if items.blank?
+
+    last_line = base_text.split("\n").last.to_s.strip
+    return base_text if last_line.match?(/^\d+\.\s+\S/)
+
+    options_block = items.each_with_index.map do |item, index|
+      line = "#{index + 1}. #{item['title']}"
+      line = "#{line} — #{item['description']}" if item['description'].present?
+      line
+    end.join("\n")
+
+    base_text.present? ? "#{base_text}\n\n#{options_block}" : options_block
   end
 
   def html_to_whatsapp(text)
@@ -101,19 +180,20 @@ class Whatsapp::Providers::BaseService
 
   def create_payload(type, message_content, action)
     {
-      'type': type,
-      'body': {
-        'text': message_content
+      'type' => type,
+      'body' => {
+        'text' => message_content
       },
-      'action': action
+      'action' => action
     }
   end
 
-  def create_payload_based_on_items(message)
-    if message.content_attributes['items'].length <= 3
-      create_button_payload(message)
+  def create_payload_based_on_items(message, items = nil)
+    resolved_items = items || extract_interactive_items(message)
+    if resolved_items.length <= INTERACTIVE_BUTTON_MAX_ITEMS
+      create_button_payload(message, resolved_items)
     else
-      create_list_payload(message)
+      create_list_payload(message, resolved_items)
     end
   end
 
@@ -134,17 +214,22 @@ class Whatsapp::Providers::BaseService
     pruned.presence || content
   end
 
-  def create_button_payload(message)
-    buttons = create_buttons(message.content_attributes['items'])
-    json_hash = { 'buttons' => buttons }
-    create_payload('button', interactive_body_text(message), JSON.generate(json_hash))
+  def create_button_payload(message, items = nil)
+    resolved_items = items || extract_interactive_items(message)
+    action = { 'buttons' => create_buttons(resolved_items) }
+    create_payload('button', interactive_body_text(message), action)
   end
 
-  def create_list_payload(message)
-    rows = create_rows(message.content_attributes['items'])
-    section1 = { 'rows' => rows }
-    sections = [section1]
-    json_hash = { :button => 'Choose an item', 'sections' => sections }
-    create_payload('list', interactive_body_text(message), JSON.generate(json_hash))
+  def create_list_payload(message, items = nil)
+    resolved_items = items || extract_interactive_items(message)
+    button_label = I18n.t('whatsapp.interactive.list_button', default: 'Ver opções')
+                       .to_s.strip.truncate(INTERACTIVE_LIST_BUTTON_MAX_LENGTH, omission: '…')
+    section_title = I18n.t('whatsapp.interactive.list_section', default: 'Opções')
+                        .to_s.strip.truncate(INTERACTIVE_LIST_SECTION_TITLE_MAX_LENGTH, omission: '…')
+    action = {
+      'button' => button_label,
+      'sections' => [{ 'title' => section_title, 'rows' => create_rows(resolved_items) }]
+    }
+    create_payload('list', interactive_body_text(message), action)
   end
 end

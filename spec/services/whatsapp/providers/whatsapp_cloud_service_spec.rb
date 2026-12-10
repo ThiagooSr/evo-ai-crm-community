@@ -438,4 +438,144 @@ RSpec.describe Whatsapp::Providers::WhatsappCloudService do
       expect(service.last_delivery_error).to eq('(#131008) Required parameter is missing')
     end
   end
+
+  describe '#send_interactive_text_message' do
+    let(:ok_response) do
+      instance_double(
+        HTTParty::Response,
+        success?: true,
+        parsed_response: { 'messages' => [{ 'id' => 'wamid.interactive.1' }], 'error' => nil }
+      )
+    end
+
+    it 'sends reply buttons as a proper JSON object (not stringified action) with 20-char truncation and unique ids' do
+      allow(HTTParty).to receive(:post).and_return(ok_response)
+      msg = double(
+        'Message',
+        id: 101,
+        content: 'Qual o tipo de pedido?',
+        content_type: 'input_select',
+        attachments: [],
+        content_attributes: {
+          'items' => [
+            { 'title' => 'Consumo inteligente', 'value' => 'tipo' },
+            { 'title' => 'Título muito longo que ultrapassa vinte caracteres', 'value' => 'tipo' }
+          ]
+        }
+      )
+
+      result = service.send_message('5511999999999', msg)
+      expect(result).to eq('wamid.interactive.1')
+
+      expect(HTTParty).to have_received(:post) do |_url, options|
+        body = JSON.parse(options[:body])
+        expect(body['type']).to eq('interactive')
+        expect(body['interactive']['type']).to eq('button')
+        expect(body['interactive']['body']['text']).to eq('Qual o tipo de pedido?')
+        expect(body['interactive']['action']).to be_a(Hash)
+
+        buttons = body['interactive']['action']['buttons']
+        expect(buttons.length).to eq(2)
+        expect(buttons[0]['reply']).to eq({ 'id' => 'tipo', 'title' => 'Consumo inteligente' })
+        expect(buttons[1]['reply']['id']).to eq('tipo_2')
+        expect(buttons[1]['reply']['title'].length).to be <= 20
+      end
+    end
+
+    it 'sends an interactive list in Portuguese with descriptions and caps at 10 rows when there are more than 3 items' do
+      allow(HTTParty).to receive(:post).and_return(ok_response)
+      items = (1..12).map do |i|
+        {
+          'title' => "Frete opção #{i} muito longa para caber",
+          'value' => "frete_#{i}",
+          'description' => "Prazo de entrega #{i} dias úteis"
+        }
+      end
+      msg = double(
+        'Message',
+        id: 102,
+        content: 'Escolha o frete:',
+        content_type: 'input_select',
+        attachments: [],
+        content_attributes: { 'items' => items }
+      )
+
+      expect(service.send_message('5511999999999', msg)).to eq('wamid.interactive.1')
+
+      expect(HTTParty).to have_received(:post) do |_url, options|
+        body = JSON.parse(options[:body])
+        interactive = body['interactive']
+        expect(interactive['type']).to eq('list')
+        expect(interactive['action']).to be_a(Hash)
+        expect(interactive['action']['button']).to eq('Ver opções')
+
+        rows = interactive['action']['sections'].first['rows']
+        expect(rows.length).to eq(10)
+        expect(rows.first['title'].length).to be <= 24
+        expect(rows.first['description']).to eq('Prazo de entrega 1 dias úteis')
+      end
+    end
+
+    it 'falls back to plain text with numbered options when Meta rejects the interactive payload' do
+      meta_error = instance_double(
+        HTTParty::Response,
+        success?: false,
+        parsed_response: { 'error' => { 'message' => '(#131009) Parameter value is not valid' } },
+        body: '{"error":{"message":"(#131009) Parameter value is not valid"}}'
+      )
+      text_ok = instance_double(
+        HTTParty::Response,
+        success?: true,
+        parsed_response: { 'messages' => [{ 'id' => 'wamid.fallback.1' }], 'error' => nil }
+      )
+      responses = [meta_error, text_ok]
+      sent_bodies = []
+      allow(HTTParty).to receive(:post) do |_url, options|
+        sent_bodies << JSON.parse(options[:body])
+        responses.shift
+      end
+
+      msg = double(
+        'Message',
+        id: 103,
+        content: 'Escolha uma opção:',
+        content_type: 'input_select',
+        attachments: [],
+        content_attributes: {
+          'items' => [
+            { 'title' => 'Consumo inteligente', 'value' => '101' },
+            { 'title' => 'Ativação', 'value' => '102' }
+          ]
+        }
+      )
+
+      expect(service.send_message('5511999999999', msg)).to eq('wamid.fallback.1')
+      expect(sent_bodies.length).to eq(2)
+      expect(sent_bodies[0]['type']).to eq('interactive')
+      expect(sent_bodies[1]['type']).to eq('text')
+      expect(sent_bodies[1]['text']['body']).to include('1. Consumo inteligente')
+      expect(sent_bodies[1]['text']['body']).to include('2. Ativação')
+    end
+
+    it 'falls back directly to plain text when body exceeds Meta 1024-char limit' do
+      allow(HTTParty).to receive(:post).and_return(ok_response)
+      long_body = 'A' * 1100
+      msg = double(
+        'Message',
+        id: 104,
+        content: long_body,
+        content_type: 'input_select',
+        attachments: [],
+        content_attributes: { 'items' => [{ 'title' => 'Sim', 'value' => 'sim' }] }
+      )
+
+      service.send_message('5511999999999', msg)
+
+      expect(HTTParty).to have_received(:post).once do |_url, options|
+        body = JSON.parse(options[:body])
+        expect(body['type']).to eq('text')
+        expect(body['text']['body']).to include('1. Sim')
+      end
+    end
+  end
 end

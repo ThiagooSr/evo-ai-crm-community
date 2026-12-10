@@ -277,17 +277,57 @@ module Whatsapp
       end
 
       def send_interactive_text_message(phone_number, message)
-        payload = create_payload_based_on_items(message)
+        items = extract_interactive_items(message)
+        unless interactive_payload_eligible?(message, items)
+          Rails.logger.warn(
+            "[WhatsApp Cloud] Interactive message #{message.id} not eligible " \
+            "(items=#{items.size}, body_len=#{interactive_body_text(message).length}); falling back to text"
+          )
+          return send_text_fallback_for_interactive(phone_number, message, items)
+        end
+
+        payload = create_payload_based_on_items(message, items)
+        request_body = {
+          messaging_product: 'whatsapp',
+          **build_recipient_field(phone_number),
+          interactive: payload,
+          type: 'interactive'
+        }
+        reply_context = whatsapp_reply_context(message)
+        request_body[:context] = reply_context if reply_context.present?
 
         response = HTTParty.post(
           "#{phone_id_path}/messages",
           headers: api_headers,
-          body: {
-            messaging_product: 'whatsapp',
-            **build_recipient_field(phone_number),
-            interactive: payload,
-            type: 'interactive'
-          }.to_json
+          body: request_body.to_json
+        )
+
+        message_id = process_response(response)
+        return message_id if message_id.present?
+
+        Rails.logger.warn(
+          "[WhatsApp Cloud] Interactive send failed for message #{message.id} " \
+          "(#{@last_delivery_error}); falling back to text"
+        )
+        @last_delivery_error = nil
+        send_text_fallback_for_interactive(phone_number, message, items)
+      end
+
+      def send_text_fallback_for_interactive(phone_number, message, items)
+        fallback_text = format_interactive_fallback_text(message, items)
+        request_body = {
+          messaging_product: 'whatsapp',
+          **build_recipient_field(phone_number),
+          text: { body: fallback_text },
+          type: 'text'
+        }
+        reply_context = whatsapp_reply_context(message)
+        request_body[:context] = reply_context if reply_context.present?
+
+        response = HTTParty.post(
+          "#{phone_id_path}/messages",
+          headers: api_headers,
+          body: request_body.to_json
         )
 
         process_response(response)

@@ -24,18 +24,29 @@ class Webhooks::BotRuntimeController < ActionController::API
     media = resolve_media(content)
     content = strip_media_urls(content, media) if media.present? && params[:attachments].blank?
 
-    if content.blank? && media.blank?
-      render json: { error: 'Content is required' }, status: :bad_request
-      return
-    end
-
     content_type = params[:content_type].presence || 'text'
     raw_items    = params[:items]
     content_attributes = nil
 
     if content_type == 'input_select' && raw_items.present?
-      items = raw_items.map { |item| { title: item[:title].to_s, value: item[:value].to_s } }
-      content_attributes = { items: items }
+      items = normalize_structured_items(raw_items)
+      if items.present?
+        content_attributes = { items: items }
+      else
+        content_type = 'text'
+      end
+    else
+      extracted = AgentBots::InteractiveOptionsExtractor.call(content)
+      content = extracted[:text]
+      if extracted[:items].present? && media.blank?
+        content_type = 'input_select'
+        content_attributes = { items: extracted[:items] }
+      end
+    end
+
+    if content.blank? && media.blank?
+      render json: { error: 'Content is required' }, status: :bad_request
+      return
     end
 
     message = AgentBots::MessageCreator.new(agent_bot).create_bot_reply(
@@ -60,6 +71,20 @@ class Webhooks::BotRuntimeController < ActionController::API
 
   # Returns [{ url:, file_type: }] from the structured payload (bot_runtime) or,
   # as a fallback, extracted from the text content (MediaUrlExtractor).
+  def normalize_structured_items(raw_items)
+    Array(raw_items).filter_map do |item|
+      next unless item.respond_to?(:[])
+
+      title = item[:title].to_s.strip
+      next if title.blank?
+
+      entry = { title: title, value: item[:value].to_s.strip }
+      desc = item[:description].to_s.strip
+      entry[:description] = desc if desc.present?
+      entry
+    end
+  end
+
   def resolve_media(content)
     if params[:attachments].present?
       Array(params[:attachments]).filter_map do |att|

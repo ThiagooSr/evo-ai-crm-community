@@ -53,6 +53,12 @@ class AgentBots::ResponseProcessor
     select_part = extracted[:select]
     select_items = select_part&.dig('items')
 
+    if select_items.blank?
+      extracted_options = AgentBots::InteractiveOptionsExtractor.call(text_content)
+      text_content = extracted_options[:text]
+      select_items = extracted_options[:items]
+    end
+
     # Check if text segmentation is enabled for this agent bot
     if select_items.blank? && @agent_bot.text_segmentation_enabled && ['evo_ai_provider', 'n8n_provider'].include?(@agent_bot.bot_provider)
       process_segmented_response(text_content, conversation)

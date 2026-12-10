@@ -373,7 +373,7 @@ class Whatsapp::Providers::EvolutionService < Whatsapp::Providers::BaseService
 
   def send_list_message(clean_number, message, items)
     rows = items.first(10).map do |item|
-      { rowId: item['value'].to_s, title: item['title'].to_s.truncate(24), description: '' }
+      { rowId: item['value'].to_s, title: item['title'].to_s.truncate(24), description: item['description'].to_s.truncate(72) }
     end
 
     if items.length > 10
