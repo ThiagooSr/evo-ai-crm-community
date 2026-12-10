@@ -146,6 +146,7 @@ class Conversation < ApplicationRecord
   after_create_commit :assign_to_default_pipeline, unless: :imported?
   after_update_commit :publish_conversation_updated
   after_update_commit :publish_conversation_resolved
+  after_update_commit :sync_session_delete_on_resolve
   after_destroy_commit :publish_conversation_deleted
   after_destroy_commit :sync_session_delete
 
@@ -451,6 +452,12 @@ class Conversation < ApplicationRecord
       performed_by: Current.executed_by,
       api_access_token: Current.api_access_token
     })
+  end
+
+  def sync_session_delete_on_resolve
+    return unless saved_change_to_status? && resolved?
+
+    sync_session_delete
   end
 
   def sync_session_delete
