@@ -794,6 +794,12 @@ Rails.application.routes.draw do
   # Bot Runtime postback
   post 'webhooks/bot_runtime/postback/:conversation_display_id', to: 'webhooks/bot_runtime#postback'
 
+  # Kaiabi public payment landing/redirect (protects one-time Maxnivel LoginComToken from WhatsApp preview crawlers)
+  get 'api/v1/public/pagar/:pedido_id', to: 'public/order_payments#show', constraints: { pedido_id: /\d+/ }
+  post 'api/v1/public/pagar/:pedido_id', to: 'public/order_payments#redirect', constraints: { pedido_id: /\d+/ }
+  get 'pagar/:pedido_id', to: 'public/order_payments#show', constraints: { pedido_id: /\d+/ }
+  post 'pagar/:pedido_id', to: 'public/order_payments#redirect', constraints: { pedido_id: /\d+/ }
+
   namespace :linear do
     resource :callback, only: [:show]
   end

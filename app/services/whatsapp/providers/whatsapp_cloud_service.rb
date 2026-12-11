@@ -224,6 +224,10 @@ module Whatsapp
       end
 
       def send_text_message(phone_number, message)
+        body_text = html_to_whatsapp(message.content)
+        text_payload = { body: body_text }
+        text_payload[:preview_url] = false if body_text.include?('LoginComToken')
+
         response = HTTParty.post(
           "#{phone_id_path}/messages",
           headers: api_headers,
@@ -231,7 +235,7 @@ module Whatsapp
             messaging_product: 'whatsapp',
             context: whatsapp_reply_context(message),
             **build_recipient_field(phone_number),
-            text: { body: html_to_whatsapp(message.content) },
+            text: text_payload,
             type: 'text'
           }.to_json
         )
