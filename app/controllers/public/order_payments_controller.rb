@@ -9,8 +9,7 @@ class Public::OrderPaymentsController < ActionController::Base
   def show
     set_no_cache_headers
     pedido_id = params[:pedido_id].to_s.strip
-    exp = params[:exp].to_s.strip
-    sig = params[:sig].to_s.strip
+    exp, sig = extract_exp_and_sig
 
     validation = validate_signed_link(pedido_id, exp, sig)
     if validation[:ok]
@@ -23,8 +22,7 @@ class Public::OrderPaymentsController < ActionController::Base
   def redirect
     set_no_cache_headers
     pedido_id = params[:pedido_id].to_s.strip
-    exp = params[:exp].to_s.strip
-    sig = params[:sig].to_s.strip
+    exp, sig = extract_exp_and_sig
 
     result = fetch_fresh_payment_url(pedido_id, exp, sig)
     if result[:ok] && allowed_redirect_url?(result[:redirect_url])
@@ -36,6 +34,18 @@ class Public::OrderPaymentsController < ActionController::Base
   end
 
   private
+
+  def extract_exp_and_sig
+    token = params[:token].to_s.strip
+    if token.include?('-')
+      exp_part, sig_part = token.split('-', 2)
+      return [exp_part.to_s.strip, sig_part.to_s.strip]
+    end
+
+    exp = params[:exp].to_s.strip
+    sig = (params[:sig].presence || params['amp;sig'].presence).to_s.strip
+    [exp, sig]
+  end
 
   def mcp_pedidos_base_url
     ENV.fetch('KAIABI_MCP_PEDIDOS_URL', DEFAULT_MCP_PEDIDOS_URL).to_s.sub(%r{/+\z}, '')

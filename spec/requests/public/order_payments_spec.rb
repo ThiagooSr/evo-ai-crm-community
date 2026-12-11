@@ -15,6 +15,17 @@ RSpec.describe 'Public::OrderPayments', type: :request do
       expect(response.body).to include('method="POST"')
     end
 
+    it 'accepts clean path token without ampersands and HTML-escaped &amp;sig links' do
+      ok_resp = instance_double(HTTParty::Response, success?: true, code: 200, parsed_response: { 'ok' => true, 'pedido_id' => '45240' })
+      allow(HTTParty).to receive(:get).and_return(ok_resp)
+
+      get '/api/v1/public/pagar/45240/1900000000-abcdef1234567890abcdef1234567890'
+      expect(response).to have_http_status(:ok)
+
+      get '/api/v1/public/pagar/45240?exp=1900000000&amp;sig=abcdef1234567890abcdef1234567890'
+      expect(response).to have_http_status(:ok)
+    end
+
     it 'returns 410 when signature is expired' do
       gone_resp = instance_double(HTTParty::Response, success?: false, code: 410, parsed_response: { 'ok' => false, 'error' => 'Expirado' })
       allow(HTTParty).to receive(:get).and_return(gone_resp)
