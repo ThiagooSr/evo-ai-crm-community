@@ -24,6 +24,12 @@ class Webhooks::BotRuntimeController < ActionController::API
     media = resolve_media(content)
     content = strip_media_urls(content, media) if media.present? && params[:attachments].blank?
 
+    if media.blank? && system_placeholder_reply?(content, agent_bot)
+      Rails.logger.warn "[BotRuntime::Postback] Suppressing system placeholder reply for conversation=#{conversation.display_id}: #{content.inspect}"
+      render json: { status: 'skipped', reason: 'system_placeholder' }, status: :ok
+      return
+    end
+
     content_type = params[:content_type].presence || 'text'
     raw_items    = params[:items]
     content_attributes = nil
@@ -68,6 +74,20 @@ class Webhooks::BotRuntimeController < ActionController::API
   private
 
   VALID_MEDIA_FILE_TYPES = %w[image audio video file].freeze
+  SYSTEM_PLACEHOLDER_REPLIES = [
+    'no content to process',
+    'no response captured.',
+    'no response captured'
+  ].freeze
+
+  def system_placeholder_reply?(raw_content, agent_bot)
+    text = raw_content.to_s.strip
+    sig = agent_bot.message_signature.to_s.strip
+    if sig.present?
+      text = text.sub(/\A\*?#{Regexp.escape(sig)}\*?\s*/i, '').strip
+    end
+    SYSTEM_PLACEHOLDER_REPLIES.include?(text.downcase)
+  end
 
   # Returns [{ url:, file_type: }] from the structured payload (bot_runtime) or,
   # as a fallback, extracted from the text content (MediaUrlExtractor).

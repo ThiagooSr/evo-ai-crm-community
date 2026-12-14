@@ -23,6 +23,18 @@ module BotRuntime
 
     def delegate
       event = build_message_event
+      if event[:message_content].blank? && event[:attachments].empty?
+        Rails.logger.info "[BotRuntime::DelegationService] Skipping empty event: " \
+                          "conversation=#{@conversation.display_id} message=#{@message.id}"
+        return
+      end
+
+      if event[:message_content].blank? && audio_only_awaiting_transcription?
+        Rails.logger.info "[BotRuntime::DelegationService] Deferring audio-only message until CRM transcription completes: " \
+                          "conversation=#{@conversation.display_id} message=#{@message.id}"
+        return
+      end
+
       BotRuntime::SendEventJob.perform_later(event)
 
       Rails.logger.info "[BotRuntime::DelegationService] Event enqueued: " \
@@ -30,6 +42,62 @@ module BotRuntime
     end
 
     private
+
+    def persisted_message
+      return @persisted_message if defined?(@persisted_message)
+
+      @persisted_message = if @has_attachments
+                             @conversation.messages
+                                          .includes(ATTACHMENT_PRELOAD)
+                                          .find_by(id: @message.id)
+                           end
+    rescue StandardError => e
+      log_attachment_failure('build_attachments', e)
+      @persisted_message = nil
+    end
+
+    def sorted_attachments
+      return [] if persisted_message.nil?
+
+      persisted_message.attachments.sort_by { |att| [att.created_at, att.id.to_s] }
+    rescue StandardError => e
+      log_attachment_failure('sorted_attachments', e)
+      []
+    end
+
+    def attachment_transcribed_text(att)
+      return '' unless att.respond_to?(:meta)
+
+      att.meta&.dig('transcribed_text').to_s.strip
+    end
+
+    def audio_attachment?(att)
+      att.file_type.to_s == 'audio'
+    end
+
+    def audio_only_awaiting_transcription?
+      atts = sorted_attachments
+      return false if atts.empty?
+      return false unless atts.all? { |att| audio_attachment?(att) && attachment_transcribed_text(att).blank? }
+
+      crm_audio_transcription_enabled?
+    rescue StandardError
+      false
+    end
+
+    def crm_audio_transcription_enabled?
+      global_enabled = GlobalConfigService.load('OPENAI_ENABLE_AUDIO_TRANSCRIPTION', nil)
+      unless global_enabled.nil?
+        return true if global_enabled == true
+
+        return %w[true 1 yes on].include?(global_enabled.to_s.downcase)
+      end
+
+      openai_hook = Integrations::Hook.find_by(app_id: 'openai')
+      openai_hook&.enabled? && openai_hook.settings&.[]('enable_audio_transcription') == true
+    rescue StandardError
+      false
+    end
 
     def build_message_event
       {
@@ -50,13 +118,24 @@ module BotRuntime
     # When the customer replies to (quotes) an earlier WhatsApp message, include
     # the quoted message text so the AI agent has full context (e.g. a tracking
     # code or order number shared days earlier). Private notes are never exposed.
+    # Also includes CRM-generated audio transcriptions (attachment.meta['transcribed_text'])
+    # so audio-only messages reach the AI with their full Portuguese transcript.
     def build_message_content
-      base_content = @message.content.to_s
+      parts = []
       quoted_text = resolve_quoted_message_content
-      return base_content if quoted_text.blank?
+      parts << "[Respondendo à mensagem anterior: \"#{quoted_text}\"]" if quoted_text.present?
 
-      prefix = "[Respondendo à mensagem anterior: \"#{quoted_text}\"]"
-      base_content.present? ? "#{prefix}\n#{base_content}" : prefix
+      base_content = @message.content.to_s
+      parts << base_content if base_content.present?
+
+      sorted_attachments.each do |att|
+        next unless audio_attachment?(att)
+
+        transcript = attachment_transcribed_text(att)
+        parts << "[Áudio do cliente]: #{transcript}" if transcript.present?
+      end
+
+      parts.join("\n")
     end
 
     def resolve_quoted_message_content
@@ -100,14 +179,13 @@ module BotRuntime
     def build_attachments
       return [] unless @has_attachments
 
-      persisted = @conversation.messages
-                               .includes(ATTACHMENT_PRELOAD)
-                               .find_by(id: @message.id)
-      return [] if persisted.nil?
+      sorted_attachments.filter_map do |att|
+        # Audio already transcribed by CRM AudioTranscriptionJob is forwarded as text in
+        # message_content; skip raw audio bytes to avoid redundant Whisper transcription.
+        next if audio_attachment?(att) && attachment_transcribed_text(att).present?
 
-      persisted.attachments
-               .sort_by { |att| [att.created_at, att.id.to_s] }
-               .filter_map { |att| attachment_payload(att) }
+        attachment_payload(att)
+      end
     rescue StandardError => e
       log_attachment_failure('build_attachments', e)
       []

@@ -51,6 +51,7 @@ RSpec.describe BotRuntime::DelegationService do
     allow(BlobUrlOptions).to receive(:outbound_media_url).with(blob).and_return(url)
     instance_double(Attachment, file: file, with_attached_file?: opts.fetch(:with_attached, true),
                                 file_type: file_type, id: opts.fetch(:id, 'att-1'),
+                                meta: opts.fetch(:meta, {}),
                                 created_at: opts.fetch(:created_at, Time.zone.local(2026, 7, 20, 12, 0, 0)))
   end
 
@@ -137,7 +138,7 @@ RSpec.describe BotRuntime::DelegationService do
     end
 
     it 'keeps the healthy attachments when one of them raises' do
-      broken = instance_double(Attachment, file_type: 'image', id: 'att-boom',
+      broken = instance_double(Attachment, file_type: 'image', id: 'att-boom', meta: {},
                                            created_at: Time.zone.local(2026, 7, 20, 12, 0, 0))
       allow(broken).to receive(:file).and_raise(StandardError, 'blob vanished')
       good = attachment(file_type: 'audio', content_type: 'audio/ogg', url: 'https://c/a.ogg',
@@ -243,6 +244,53 @@ RSpec.describe BotRuntime::DelegationService do
       event = reply_service.send(:build_message_event)
 
       expect(event[:message_content]).to eq('Oi')
+    end
+
+    it 'forwards CRM audio transcription in message_content and omits raw audio attachment' do
+      audio = attachment(
+        file_type: 'audio',
+        content_type: 'audio/ogg',
+        url: 'https://crm.example.com/audio.ogg',
+        meta: { 'transcribed_text' => 'Consigo fazer pelo preço da promoção?' }
+      )
+      audio_msg = instance_double(Message, id: 42, content: '')
+      stub_persisted_with([audio])
+
+      audio_service = described_class.new(agent_bot, audio_msg, conversation, has_attachments: true)
+      event = audio_service.send(:build_message_event)
+
+      expect(event[:message_content]).to eq('[Áudio do cliente]: Consigo fazer pelo preço da promoção?')
+      expect(event[:attachments]).to eq([])
+    end
+  end
+
+  describe '#delegate' do
+    before do
+      allow(BotRuntime::Config).to receive(:postback_base_url).and_return('https://crm.example.com')
+      allow(BotRuntime::SendEventJob).to receive(:perform_later)
+    end
+
+    it 'defers audio-only message without transcript when CRM audio transcription is enabled' do
+      audio = attachment(file_type: 'audio', content_type: 'audio/ogg', meta: {})
+      audio_msg = instance_double(Message, id: 42, content: '')
+      stub_persisted_with([audio])
+      allow(GlobalConfigService).to receive(:load).with('OPENAI_ENABLE_AUDIO_TRANSCRIPTION', nil).and_return('true')
+
+      described_class.new(agent_bot, audio_msg, conversation, has_attachments: true).delegate
+
+      expect(BotRuntime::SendEventJob).not_to have_received(:perform_later)
+    end
+
+    it 'enqueues audio-only message immediately once transcribed_text is present' do
+      audio = attachment(file_type: 'audio', content_type: 'audio/ogg', meta: { 'transcribed_text' => 'Olá tudo bem' })
+      audio_msg = instance_double(Message, id: 42, content: '')
+      stub_persisted_with([audio])
+
+      described_class.new(agent_bot, audio_msg, conversation, has_attachments: true).delegate
+
+      expect(BotRuntime::SendEventJob).to have_received(:perform_later).with(
+        hash_including(message_content: '[Áudio do cliente]: Olá tudo bem', attachments: [])
+      )
     end
   end
 end
