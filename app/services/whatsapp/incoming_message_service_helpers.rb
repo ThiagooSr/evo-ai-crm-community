@@ -27,10 +27,17 @@ module Whatsapp::IncomingMessageServiceHelpers
 
   def message_content(message)
     # TODO: map interactive messages back to button messages in Evolution
+    list_reply = message.dig(:interactive, :list_reply)
+    if list_reply.present?
+      title = list_reply[:title].to_s.strip
+      desc = list_reply[:description].to_s.strip
+      combined = [title, desc].reject(&:blank?).join(' - ')
+      return combined if combined.present?
+    end
+
     message.dig(:text, :body) ||
       message.dig(:button, :text) ||
       message.dig(:interactive, :button_reply, :title) ||
-      message.dig(:interactive, :list_reply, :title) ||
       message.dig(:name, :formatted_name)
   end
 
