@@ -794,6 +794,10 @@ Rails.application.routes.draw do
   # Bot Runtime postback
   post 'webhooks/bot_runtime/postback/:conversation_display_id', to: 'webhooks/bot_runtime#postback'
 
+  # Cielo Link de Pagamento webhook
+  post 'webhooks/cielo', to: 'webhooks/cielo#receive'
+  post 'api/v1/public/cielo/webhook', to: 'webhooks/cielo#receive'
+
   # Kaiabi public payment landing/redirect (protects one-time Maxnivel LoginComToken from WhatsApp preview crawlers)
   get 'api/v1/public/pagar/:pedido_id(/:token)', to: 'public/order_payments#show', constraints: { pedido_id: /\d+/, token: /\d+-[0-9a-f]+/i }
   post 'api/v1/public/pagar/:pedido_id(/:token)', to: 'public/order_payments#redirect', constraints: { pedido_id: /\d+/, token: /\d+-[0-9a-f]+/i }

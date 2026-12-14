@@ -63,6 +63,7 @@ class Webhooks::BotRuntimeController < ActionController::API
     )
 
     if message
+      record_order_conversation(content, conversation)
       Rails.logger.info "[BotRuntime::Postback] Message created: #{message.id} conversation=#{conversation.display_id}"
       render json: { status: 'sent' }, status: :ok
     else
@@ -87,6 +88,20 @@ class Webhooks::BotRuntimeController < ActionController::API
       text = text.sub(/\A\*?#{Regexp.escape(sig)}\*?\s*/i, '').strip
     end
     SYSTEM_PLACEHOLDER_REPLIES.include?(text.downcase)
+  end
+
+  def record_order_conversation(content, conversation)
+    text = content.to_s
+    return if text.blank?
+
+    pedido_ids = text.scan(%r{(?:pedido\s*#?\s*|/pagar/)(\d{3,10})}i).flatten.uniq
+    return if pedido_ids.empty?
+
+    pedido_ids.each do |pedido_id|
+      Redis::Alfred.setex("kaiabi:order_conv:#{pedido_id}", conversation.id.to_s, 7.days)
+    end
+  rescue StandardError => e
+    Rails.logger.warn "[BotRuntime::Postback] Failed to cache order->conversation mapping: #{e.message}"
   end
 
   # Returns [{ url:, file_type: }] from the structured payload (bot_runtime) or,
