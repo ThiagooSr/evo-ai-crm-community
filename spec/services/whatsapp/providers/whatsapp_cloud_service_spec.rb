@@ -516,6 +516,38 @@ RSpec.describe Whatsapp::Providers::WhatsappCloudService do
       end
     end
 
+    it 'auto-populates description when a >24-char address or label arrives without description' do
+      allow(HTTParty).to receive(:post).and_return(ok_response)
+      msg = double(
+        'Message',
+        id: 105,
+        content: 'Escolha o endereço:',
+        content_type: 'input_select',
+        attachments: [],
+        content_attributes: {
+          'items' => [
+            { 'title' => 'Rua Rio grande do sul, 23 - Centro - Centenário/TO', 'value' => 'end_1' },
+            { 'title' => 'Rua 19 esquina com a rua, 10 - Centro - Sumaré/SP', 'value' => 'end_2' },
+            { 'title' => 'Rua 19 esquina com a rua, 10 - Centro - Timbó/SC', 'value' => 'end_3' },
+            { 'title' => 'Combo compre 5 leve 6 LithoKit Embalagem Econômica', 'value' => 'end_4' }
+          ]
+        }
+      )
+
+      service.send_message('5511999999999', msg)
+
+      expect(HTTParty).to have_received(:post) do |_url, options|
+        body = JSON.parse(options[:body])
+        rows = body['interactive']['action']['sections'].first['rows']
+        expect(rows[0]['title']).to eq('Centenário/TO')
+        expect(rows[0]['description']).to eq('Rua Rio grande do sul, 23 - Centro')
+        expect(rows[1]['title']).to eq('Sumaré/SP')
+        expect(rows[1]['description']).to eq('Rua 19 esquina com a rua, 10 - Centro')
+        expect(rows[2]['title']).to eq('Timbó/SC')
+        expect(rows[3]['description']).to eq('Combo compre 5 leve 6 LithoKit Embalagem Econômica')
+      end
+    end
+
     it 'falls back to plain text with numbered options when Meta rejects the interactive payload' do
       meta_error = instance_double(
         HTTParty::Response,

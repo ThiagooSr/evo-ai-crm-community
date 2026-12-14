@@ -114,12 +114,27 @@ class Whatsapp::Providers::BaseService
     used_ids = {}
     items.first(INTERACTIVE_LIST_MAX_ITEMS).each_with_index.map do |item, idx|
       row_id = unique_interactive_id(item['value'], idx + 1, used_ids, INTERACTIVE_LIST_ROW_ID_MAX_LENGTH)
-      row_title = item['title'].to_s.strip.truncate(INTERACTIVE_LIST_ROW_TITLE_MAX_LENGTH, omission: '…')
+      raw_title = item['title'].to_s.strip
+      raw_desc = item['description'].to_s.strip
+      resolved_title, resolved_desc = split_long_row_title(raw_title, raw_desc)
+
+      row_title = resolved_title.truncate(INTERACTIVE_LIST_ROW_TITLE_MAX_LENGTH, omission: '…')
       row = { 'id' => row_id, 'title' => row_title }
-      desc = item['description'].to_s.strip
-      row['description'] = desc.truncate(INTERACTIVE_LIST_ROW_DESC_MAX_LENGTH, omission: '…') if desc.present?
+      row['description'] = resolved_desc.truncate(INTERACTIVE_LIST_ROW_DESC_MAX_LENGTH, omission: '…') if resolved_desc.present?
       row
     end
+  end
+
+  def split_long_row_title(raw_title, raw_desc)
+    return [raw_title, raw_desc] if raw_desc.present? || raw_title.length <= INTERACTIVE_LIST_ROW_TITLE_MAX_LENGTH
+
+    parts = raw_title.split(/\s+-\s+/).map(&:strip).reject(&:blank?)
+    if parts.length >= 2 && parts.last.match?(%r{/[A-Za-z]{2}\z}) && parts.last.length <= INTERACTIVE_LIST_ROW_TITLE_MAX_LENGTH
+      city_uf = parts.pop
+      return [city_uf, parts.join(' - ')]
+    end
+
+    [raw_title, raw_title]
   end
 
   def unique_interactive_id(raw_value, fallback_index, used_ids, max_length)
