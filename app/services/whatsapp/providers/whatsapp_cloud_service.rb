@@ -28,11 +28,15 @@ module Whatsapp
       REJECTED_ERROR_CODES = [10, 102, 190].freeze
       REJECTED_ERROR_CODE_RANGE = (200..299)
 
+      PAYMENT_CTA_URL_REGEX = %r{https://(?:(?:sandbox\.)?cieloecommerce\.cielo\.com\.br/[^\s<>"'\)\]]+|(?:crm|atendimento)\.kaiabi\.com/(?:api/v1/public/)?pagar/\d+(?:/[0-9a-f-]+|\?[^\s<>"'\)\]]+)?)}i
+
       def send_message(phone_number, message)
         if message.attachments.present?
           send_attachment_message(phone_number, message)
         elsif message.content_type == 'input_select'
           send_interactive_text_message(phone_number, message)
+        elsif (cta = extract_payment_cta_url(message))
+          send_cta_url_message(phone_number, message, cta)
         else
           send_text_message(phone_number, message)
         end
@@ -315,6 +319,77 @@ module Whatsapp
         )
         @last_delivery_error = nil
         send_text_fallback_for_interactive(phone_number, message, items)
+      end
+
+      def extract_payment_cta_url(message)
+        raw = html_to_whatsapp(message.content.to_s)
+        return nil if raw.blank?
+
+        match = raw.match(PAYMENT_CTA_URL_REGEX)
+        return nil unless match
+
+        url = match[0].sub(/[.,;!?]+\z/, '')
+        cleaned = raw
+                  .gsub(/\[[^\]]+\]\(\s*#{Regexp.escape(url)}\s*\)/, '')
+                  .gsub(/`?#{Regexp.escape(url)}`?/, '')
+                  .gsub(/^[ \t]*(?:🔗|💳|👉)?[ \t]*\*?(?:link(?:\s+clic[aá]vel)?\s+(?:de|para)\s+pagamento|acesse\s+o\s+link(?:\s+para\s+pagar)?|clique\s+no\s+link(?:\s+abaixo)?)\*?[ \t]*:?[ \t]*$/i, '')
+                  .gsub(/\n{3,}/, "\n\n")
+                  .strip
+
+        cleaned = 'Toque no botão abaixo para finalizar o pagamento do seu pedido com segurança.' if cleaned.blank?
+        return nil if cleaned.length > 1024
+
+        pedido_match = raw.match(%r{(?:pedido\s*#?\s*|/pagar/)(\d{3,10})}i)
+        header = pedido_match ? "Pedido ##{pedido_match[1]}" : 'Pagamento Kaiabí'
+
+        {
+          url: url,
+          header: header.truncate(60),
+          body: cleaned,
+          footer: 'Pagamento seguro Kaiabí',
+          display_text: 'Pagar agora'
+        }
+      end
+
+      def send_cta_url_message(phone_number, message, cta)
+        interactive = {
+          type: 'cta_url',
+          header: { type: 'text', text: cta[:header] },
+          body: { text: cta[:body] },
+          footer: { text: cta[:footer] },
+          action: {
+            name: 'cta_url',
+            parameters: {
+              display_text: cta[:display_text],
+              url: cta[:url]
+            }
+          }
+        }
+
+        request_body = {
+          messaging_product: 'whatsapp',
+          **build_recipient_field(phone_number),
+          interactive: interactive,
+          type: 'interactive'
+        }
+        reply_context = whatsapp_reply_context(message)
+        request_body[:context] = reply_context if reply_context.present?
+
+        response = HTTParty.post(
+          "#{phone_id_path}/messages",
+          headers: api_headers,
+          body: request_body.to_json
+        )
+
+        message_id = process_response(response)
+        return message_id if message_id.present?
+
+        Rails.logger.warn(
+          "[WhatsApp Cloud] CTA URL send failed for message #{message.id} " \
+          "(#{@last_delivery_error}); falling back to text"
+        )
+        @last_delivery_error = nil
+        send_text_message(phone_number, message)
       end
 
       def send_text_fallback_for_interactive(phone_number, message, items)
