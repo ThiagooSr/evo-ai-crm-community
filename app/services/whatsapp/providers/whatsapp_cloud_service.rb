@@ -69,6 +69,49 @@ module Whatsapp
         process_response(response)
       end
 
+      def send_typing_indicator(message_id)
+        return false if message_id.blank?
+
+        response = HTTParty.post(
+          "#{phone_id_path}/messages",
+          headers: api_headers,
+          body: {
+            messaging_product: 'whatsapp',
+            status: 'read',
+            message_id: message_id.to_s,
+            typing_indicator: { type: 'text' }
+          }.to_json,
+          timeout: 5
+        )
+        response.success?
+      rescue StandardError => e
+        Rails.logger.warn "[WhatsApp Cloud] Typing indicator failed for #{message_id}: #{e.message}"
+        false
+      end
+
+      def send_reaction(phone_number, message_id, emoji)
+        return false if phone_number.blank? || message_id.blank? || emoji.blank?
+
+        response = HTTParty.post(
+          "#{phone_id_path}/messages",
+          headers: api_headers,
+          body: {
+            messaging_product: 'whatsapp',
+            **build_recipient_field(phone_number),
+            type: 'reaction',
+            reaction: {
+              message_id: message_id.to_s,
+              emoji: emoji.to_s
+            }
+          }.to_json,
+          timeout: 5
+        )
+        response.success?
+      rescue StandardError => e
+        Rails.logger.warn "[WhatsApp Cloud] Reaction failed for #{message_id}: #{e.message}"
+        false
+      end
+
       def sync_templates
         # Expected blank-credential path: `after_create :sync_templates` runs
         # before the Hub `channel_connected` webhook delivers the credentials.
