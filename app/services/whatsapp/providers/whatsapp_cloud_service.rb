@@ -30,12 +30,15 @@ module Whatsapp
 
       PAYMENT_CTA_URL_REGEX = %r{https://(?:(?:www\.)?cielolink\.com\.br/[^\s<>"'\)\]]+|(?:sandbox\.)?cieloecommerce\.cielo\.com\.br/[^\s<>"'\)\]]+|(?:crm|atendimento)\.kaiabi\.com/(?:api/v1/public/)?pagar/\d+(?:/[0-9a-f-]+|\?[^\s<>"'\)\]]+)?)}i
       CATALOG_TAG_REGEX = /\[CATALOGO(?::(\d+))?\]/i
+      VITRINE_TAG_REGEX = /\[VITRINE(?::([^\]]+))?\]/i
 
       def send_message(phone_number, message)
         if message.attachments.present?
           send_attachment_message(phone_number, message)
         elsif message.content_type == 'input_select'
           send_interactive_text_message(phone_number, message)
+        elsif (vitrine = extract_vitrine_message(message))
+          send_vitrine_message(phone_number, message, vitrine)
         elsif (catalog = extract_catalog_message(message))
           send_catalog_message(phone_number, message, catalog)
         elsif (cta = extract_payment_cta_url(message))
@@ -464,6 +467,88 @@ module Whatsapp
         )
 
         process_response(response)
+      end
+
+      def extract_vitrine_message(message)
+        raw = html_to_whatsapp(message.content.to_s)
+        match = raw.match(VITRINE_TAG_REGEX)
+        return nil unless match
+
+        categoria = match[1].to_s.strip
+        body = raw.gsub(VITRINE_TAG_REGEX, '').gsub(/\n{3,}/, "\n\n").strip
+        body = "Confira os produtos da linha #{categoria.presence || 'Kaiabí'} abaixo e adicione ao carrinho! 😊" if body.blank?
+        return nil if body.length > 1024
+
+        header = categoria.present? ? "Vitrine — #{categoria}".truncate(60) : 'Vitrine Kaiabí'
+        {
+          categoria: categoria,
+          header: header,
+          body: body,
+          footer: 'Loja oficial Kaiabí'
+        }
+      end
+
+      def send_vitrine_message(phone_number, message, vitrine)
+        catalog_id = ENV['META_CATALOG_ID'].to_s.strip.presence ||
+                     whatsapp_channel.provider_config['catalog_id'].to_s.strip.presence
+        sections = catalog_id.present? ? fetch_vitrine_sections(vitrine[:categoria]) : []
+
+        if catalog_id.blank? || sections.empty?
+          Rails.logger.info "[WhatsApp Cloud] Vitrine fallback to catalog_message (catalog_id=#{catalog_id.present?}, sections=#{sections.size})"
+          return send_catalog_message(phone_number, message, { body: vitrine[:body], footer: vitrine[:footer], thumbnail_product_retailer_id: nil })
+        end
+
+        interactive = {
+          type: 'product_list',
+          header: { type: 'text', text: vitrine[:header] },
+          body: { text: vitrine[:body] },
+          footer: { text: vitrine[:footer] },
+          action: {
+            catalog_id: catalog_id,
+            sections: sections
+          }
+        }
+
+        request_body = {
+          messaging_product: 'whatsapp',
+          **build_recipient_field(phone_number),
+          interactive: interactive,
+          type: 'interactive'
+        }
+        reply_context = whatsapp_reply_context(message)
+        request_body[:context] = reply_context if reply_context.present?
+
+        response = HTTParty.post(
+          "#{phone_id_path}/messages",
+          headers: api_headers,
+          body: request_body.to_json
+        )
+
+        message_id = process_response(response)
+        return message_id if message_id.present?
+
+        Rails.logger.warn(
+          "[WhatsApp Cloud] Vitrine product_list failed for message #{message.id} " \
+          "(#{@last_delivery_error}); falling back to catalog_message"
+        )
+        @last_delivery_error = nil
+        send_catalog_message(phone_number, message, { body: vitrine[:body], footer: vitrine[:footer], thumbnail_product_retailer_id: nil })
+      end
+
+      def fetch_vitrine_sections(categoria)
+        base_url = ENV.fetch('KAIABI_MCP_PEDIDOS_URL', 'http://evo-mcp-pedidos:3007').sub(%r{/*$}, '')
+        resp = HTTParty.get(
+          "#{base_url}/internal/catalogo/vitrine",
+          query: { categoria: categoria },
+          timeout: 15
+        )
+        return [] unless resp.success?
+
+        parsed = JSON.parse(resp.body.to_s)
+        Array(parsed['sections'])
+      rescue StandardError => e
+        Rails.logger.warn "[WhatsApp Cloud] Failed to fetch vitrine sections (#{categoria}): #{e.message}"
+        []
       end
 
       def send_text_fallback_for_interactive(phone_number, message, items)

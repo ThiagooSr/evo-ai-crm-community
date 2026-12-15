@@ -55,4 +55,41 @@ RSpec.describe 'WhatsApp Catalog send and Cart (order) parsing' do
     expect(text).to include('1x produto_id=22 (R$ 227,00 un.)')
     expect(text).to include('Observação do cliente: Pode enviar rápido')
   end
+
+  it 'envia interactive product_list quando encontra [VITRINE:Perfumes] com META_CATALOG_ID configurado' do
+    ENV['META_CATALOG_ID'] = '1354548986214290'
+    allow(HTTParty).to receive(:get).and_return(
+      instance_double(
+        HTTParty::Response,
+        success?: true,
+        body: {
+          ok: true,
+          sections: [{ title: 'Perfumes', product_items: [{ product_retailer_id: '30' }, { product_retailer_id: '31' }] }]
+        }.to_json
+      )
+    )
+
+    message = instance_double(
+      Message,
+      id: 202,
+      attachments: [],
+      content_type: 'text',
+      content_attributes: {},
+      content: "Aqui está nossa linha de Perfumes! 😊\n\n[VITRINE:Perfumes]"
+    )
+
+    expect(HTTParty).to receive(:post) do |_url, options|
+      payload = JSON.parse(options[:body])
+      expect(payload['type']).to eq('interactive')
+      expect(payload.dig('interactive', 'type')).to eq('product_list')
+      expect(payload.dig('interactive', 'header', 'text')).to eq('Vitrine — Perfumes')
+      expect(payload.dig('interactive', 'action', 'catalog_id')).to eq('1354548986214290')
+      expect(payload.dig('interactive', 'action', 'sections', 0, 'title')).to eq('Perfumes')
+      success_response
+    end
+
+    expect(service.send_message('+5562991730552', message)).to eq('wamid.cat123')
+  ensure
+    ENV.delete('META_CATALOG_ID')
+  end
 end
