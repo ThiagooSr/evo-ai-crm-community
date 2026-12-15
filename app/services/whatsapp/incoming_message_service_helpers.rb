@@ -40,10 +40,41 @@ module Whatsapp::IncomingMessageServiceHelpers
       return order_text if order_text.present?
     end
 
+    nfm_reply = message.dig(:interactive, :nfm_reply)
+    if nfm_reply.present?
+      flow_text = format_whatsapp_flow_reply(nfm_reply)
+      return flow_text if flow_text.present?
+    end
+
     message.dig(:text, :body) ||
       message.dig(:button, :text) ||
       message.dig(:interactive, :button_reply, :title) ||
       message.dig(:name, :formatted_name)
+  end
+
+  def format_whatsapp_flow_reply(nfm_reply)
+    raw_json = (nfm_reply[:response_json] || nfm_reply['response_json']).to_s.strip
+    return nil if raw_json.blank?
+
+    parsed = JSON.parse(raw_json)
+    return nil unless parsed.is_a?(Hash)
+
+    if parsed['endereco_entrega_id'].present? && parsed['frete_codigo'].present? && parsed['metodo_pagamento'].present?
+      lines = ['✅ Checkout confirmado pelo cliente no WhatsApp Flow:']
+      lines << "• cliente_id: #{parsed['cliente_id']}" if parsed['cliente_id'].present?
+      lines << "• tipo_id: #{parsed['tipo_id']}" if parsed['tipo_id'].present?
+      lines << "• endereco_entrega_id: #{parsed['endereco_entrega_id']}"
+      lines << "• loja_id: #{parsed['loja_id']}" if parsed['loja_id'].present?
+      lines << "• frete_codigo: #{parsed['frete_codigo']}"
+      lines << "• metodo_pagamento: #{parsed['metodo_pagamento']}"
+      lines << "• distribuidor_indicador_id: #{parsed['distribuidor_indicador_id']}" if parsed['distribuidor_indicador_id'].present?
+      lines << '• confirmado_pelo_cliente: true'
+      return lines.join("\n")
+    end
+
+    "Resposta do formulário WhatsApp Flow: #{raw_json}"
+  rescue JSON::ParserError
+    nfm_reply[:body].to_s.presence
   end
 
   def format_whatsapp_order_message(order_payload)

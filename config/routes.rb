@@ -798,6 +798,10 @@ Rails.application.routes.draw do
   post 'webhooks/cielo', to: 'webhooks/cielo#receive'
   post 'api/v1/public/cielo/webhook', to: 'webhooks/cielo#receive'
 
+  # WhatsApp Flows encrypted data endpoint
+  post 'webhooks/whatsapp_flows', to: 'webhooks/whatsapp_flows#receive'
+  post 'api/v1/public/whatsapp/flow', to: 'webhooks/whatsapp_flows#receive'
+
   # Meta Commerce Manager CSV Data Feed (WhatsApp Business Catalog)
   get 'api/v1/public/catalogo/meta', to: 'public/catalog_feed#meta_csv'
   get 'api/v1/public/catalogo/meta.csv', to: 'public/catalog_feed#meta_csv', format: false

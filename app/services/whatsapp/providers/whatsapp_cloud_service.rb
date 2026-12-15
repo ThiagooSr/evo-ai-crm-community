@@ -33,12 +33,15 @@ module Whatsapp
       VITRINE_TAG_REGEX = /\[VITRINE(?::([^\]]+))?\]/i
       PRODUCT_TAG_REGEX = /\[PRODUTO:(\d+)\]/i
       PIX_ORDER_TAG_REGEX = /\[PIX_PEDIDO:(\d+)\]/i
+      CHECKOUT_FLOW_TAG_REGEX = /\[CHECKOUT_FLOW:([a-zA-Z0-9_-]+)\]/i
 
       def send_message(phone_number, message)
         if message.attachments.present?
           send_attachment_message(phone_number, message)
         elsif message.content_type == 'input_select'
           send_interactive_text_message(phone_number, message)
+        elsif (flow_msg = extract_checkout_flow_message(message))
+          send_checkout_flow_message(phone_number, message, flow_msg)
         elsif (pix_order = extract_pix_order_message(message))
           send_pix_order_details_message(phone_number, message, pix_order)
         elsif (product = extract_single_product_message(message))
@@ -776,6 +779,73 @@ module Whatsapp
         Cielo::CheckPixStatusJob.set(wait: 20.seconds).perform_later(payment_id, pedido_id, conv_id, 1)
       rescue StandardError => e
         Rails.logger.warn "[WhatsApp Cloud] Failed to enqueue CheckPixStatusJob for pedido ##{pedido_id}: #{e.message}"
+      end
+
+      def extract_checkout_flow_message(message)
+        raw = html_to_whatsapp(message.content.to_s)
+        match = raw.match(CHECKOUT_FLOW_TAG_REGEX)
+        return nil unless match
+
+        flow_token = match[1].to_s.strip
+        body = raw.gsub(CHECKOUT_FLOW_TAG_REGEX, '').gsub(/\n{3,}/, "\n\n").strip
+        body = 'Toque no botão abaixo para escolher o endereço, frete e forma de pagamento em uma única tela! 😊' if body.blank?
+
+        { flow_token: flow_token, body: body }
+      end
+
+      def send_checkout_flow_message(phone_number, message, flow_msg)
+        flow_id = ENV['META_CHECKOUT_FLOW_ID'].to_s.strip.presence ||
+                  whatsapp_channel.provider_config['checkout_flow_id'].to_s.strip.presence
+
+        if flow_id.blank? || flow_msg[:body].length > 1024
+          return send_plain_text_fallback(phone_number, message, flow_msg[:body])
+        end
+
+        parameters = {
+          flow_message_version: '3',
+          flow_token: flow_msg[:flow_token],
+          flow_id: flow_id,
+          flow_cta: 'Finalizar pedido',
+          flow_action: 'data_exchange'
+        }
+        flow_mode = ENV['META_CHECKOUT_FLOW_MODE'].to_s.strip
+        parameters[:mode] = flow_mode if %w[draft published].include?(flow_mode)
+
+        interactive = {
+          type: 'flow',
+          header: { type: 'text', text: 'Entrega e Pagamento' },
+          body: { text: flow_msg[:body] },
+          footer: { text: 'Checkout rápido Kaiabí' },
+          action: {
+            name: 'flow',
+            parameters: parameters
+          }
+        }
+
+        request_body = {
+          messaging_product: 'whatsapp',
+          **build_recipient_field(phone_number),
+          interactive: interactive,
+          type: 'interactive'
+        }
+        reply_context = whatsapp_reply_context(message)
+        request_body[:context] = reply_context if reply_context.present?
+
+        response = HTTParty.post(
+          "#{phone_id_path}/messages",
+          headers: api_headers,
+          body: request_body.to_json
+        )
+
+        message_id = process_response(response)
+        return message_id if message_id.present?
+
+        Rails.logger.warn(
+          "[WhatsApp Cloud] Checkout Flow send failed for message #{message.id} " \
+          "(#{@last_delivery_error}); falling back to text"
+        )
+        @last_delivery_error = nil
+        send_plain_text_fallback(phone_number, message, flow_msg[:body])
       end
 
       def send_text_fallback_for_interactive(phone_number, message, items)
