@@ -31,12 +31,15 @@ module Whatsapp
       PAYMENT_CTA_URL_REGEX = %r{https://(?:(?:www\.)?cielolink\.com\.br/[^\s<>"'\)\]]+|(?:sandbox\.)?cieloecommerce\.cielo\.com\.br/[^\s<>"'\)\]]+|(?:crm|atendimento)\.kaiabi\.com/(?:api/v1/public/)?pagar/\d+(?:/[0-9a-f-]+|\?[^\s<>"'\)\]]+)?)}i
       CATALOG_TAG_REGEX = /\[CATALOGO(?::(\d+))?\]/i
       VITRINE_TAG_REGEX = /\[VITRINE(?::([^\]]+))?\]/i
+      PIX_ORDER_TAG_REGEX = /\[PIX_PEDIDO:(\d+)\]/i
 
       def send_message(phone_number, message)
         if message.attachments.present?
           send_attachment_message(phone_number, message)
         elsif message.content_type == 'input_select'
           send_interactive_text_message(phone_number, message)
+        elsif (pix_order = extract_pix_order_message(message))
+          send_pix_order_details_message(phone_number, message, pix_order)
         elsif (vitrine = extract_vitrine_message(message))
           send_vitrine_message(phone_number, message, vitrine)
         elsif (catalog = extract_catalog_message(message))
@@ -549,6 +552,124 @@ module Whatsapp
       rescue StandardError => e
         Rails.logger.warn "[WhatsApp Cloud] Failed to fetch vitrine sections (#{categoria}): #{e.message}"
         []
+      end
+
+      def extract_pix_order_message(message)
+        raw = html_to_whatsapp(message.content.to_s)
+        match = raw.match(PIX_ORDER_TAG_REGEX)
+        return nil unless match
+
+        pedido_id = match[1].to_s.strip
+        body = raw.gsub(PIX_ORDER_TAG_REGEX, '').gsub(/\n{3,}/, "\n\n").strip
+        body = "Pedido ##{pedido_id} criado! Toque no botão abaixo para copiar o código Pix e finalizar o pagamento. 😊" if body.blank?
+        return nil if body.length > 1024
+
+        { pedido_id: pedido_id, body: body }
+      end
+
+      def fetch_pix_order_payload(pedido_id)
+        base_url = ENV.fetch('KAIABI_MCP_PEDIDOS_URL', 'http://evo-mcp-pedidos:3007').sub(%r{/*$}, '')
+        resp = HTTParty.get("#{base_url}/internal/cielo/pix/#{pedido_id}", timeout: 15)
+        return nil unless resp.success?
+
+        parsed = JSON.parse(resp.body.to_s)
+        parsed['ok'] == true ? parsed : nil
+      rescue StandardError => e
+        Rails.logger.warn "[WhatsApp Cloud] Failed to fetch Pix payload for pedido ##{pedido_id}: #{e.message}"
+        nil
+      end
+
+      def send_pix_order_details_message(phone_number, message, pix_order)
+        pedido_id = pix_order[:pedido_id]
+        dados = fetch_pix_order_payload(pedido_id)
+        if dados.blank? || dados['qr_code_string'].blank?
+          return send_plain_text_fallback(phone_number, message, pix_order[:body])
+        end
+
+        qr_code = dados['qr_code_string'].to_s.strip
+        valor_centavos = dados['valor_centavos'].to_i
+        payment_id = dados['payment_id'].to_s.strip
+        pix_key = (dados['pix_key'].presence || ENV['CIELO_PIX_KEY']).to_s.strip
+        pix_key_type = (dados['pix_key_type'].presence || ENV['CIELO_PIX_KEY_TYPE'] || 'CNPJ').to_s.strip.upcase
+        merchant_name = (dados['merchant_name'].presence || ENV['CIELO_MERCHANT_NAME'] || 'Kaiabi').to_s.strip
+
+        schedule_pix_status_polling(payment_id, pedido_id, message)
+
+        if pix_key.blank? || valor_centavos <= 0
+          return send_plain_text_fallback(phone_number, message, "#{pix_order[:body]}\n\n*Pix Copia e Cola:*\n#{qr_code}")
+        end
+
+        interactive = {
+          type: 'order_details',
+          body: { text: pix_order[:body] },
+          footer: { text: 'Pagamento via Pix • Kaiabí' },
+          action: {
+            name: 'review_and_pay',
+            parameters: {
+              reference_id: "pedido-#{pedido_id}",
+              payment_type: 'br',
+              type: 'physical-goods',
+              payment_settings: [
+                {
+                  type: 'pix_dynamic_code',
+                  pix_dynamic_code: {
+                    code: qr_code,
+                    merchant_name: merchant_name,
+                    key: pix_key,
+                    key_type: pix_key_type
+                  }
+                }
+              ],
+              currency: 'BRL',
+              total_amount: { value: valor_centavos, offset: 100 },
+              order: {
+                status: 'pending',
+                items: [
+                  {
+                    name: "Pedido ##{pedido_id} — Kaiabí",
+                    amount: { value: valor_centavos, offset: 100 },
+                    quantity: 1
+                  }
+                ],
+                subtotal: { value: valor_centavos, offset: 100 }
+              }
+            }
+          }
+        }
+
+        request_body = {
+          messaging_product: 'whatsapp',
+          **build_recipient_field(phone_number),
+          interactive: interactive,
+          type: 'interactive'
+        }
+        reply_context = whatsapp_reply_context(message)
+        request_body[:context] = reply_context if reply_context.present?
+
+        response = HTTParty.post(
+          "#{phone_id_path}/messages",
+          headers: api_headers,
+          body: request_body.to_json
+        )
+
+        message_id = process_response(response)
+        return message_id if message_id.present?
+
+        Rails.logger.warn(
+          "[WhatsApp Cloud] Order details Pix failed for message #{message.id} " \
+          "(#{@last_delivery_error}); falling back to plain Pix Copia e Cola"
+        )
+        @last_delivery_error = nil
+        send_plain_text_fallback(phone_number, message, "#{pix_order[:body]}\n\n*Pix Copia e Cola:*\n#{qr_code}")
+      end
+
+      def schedule_pix_status_polling(payment_id, pedido_id, message)
+        return if payment_id.blank?
+
+        conv_id = message.respond_to?(:conversation_id) ? message.conversation_id : nil
+        Cielo::CheckPixStatusJob.set(wait: 20.seconds).perform_later(payment_id, pedido_id, conv_id, 1)
+      rescue StandardError => e
+        Rails.logger.warn "[WhatsApp Cloud] Failed to enqueue CheckPixStatusJob for pedido ##{pedido_id}: #{e.message}"
       end
 
       def send_text_fallback_for_interactive(phone_number, message, items)
