@@ -29,12 +29,15 @@ module Whatsapp
       REJECTED_ERROR_CODE_RANGE = (200..299)
 
       PAYMENT_CTA_URL_REGEX = %r{https://(?:(?:www\.)?cielolink\.com\.br/[^\s<>"'\)\]]+|(?:sandbox\.)?cieloecommerce\.cielo\.com\.br/[^\s<>"'\)\]]+|(?:crm|atendimento)\.kaiabi\.com/(?:api/v1/public/)?pagar/\d+(?:/[0-9a-f-]+|\?[^\s<>"'\)\]]+)?)}i
+      CATALOG_TAG_REGEX = /\[CATALOGO(?::(\d+))?\]/i
 
       def send_message(phone_number, message)
         if message.attachments.present?
           send_attachment_message(phone_number, message)
         elsif message.content_type == 'input_select'
           send_interactive_text_message(phone_number, message)
+        elsif (catalog = extract_catalog_message(message))
+          send_catalog_message(phone_number, message, catalog)
         elsif (cta = extract_payment_cta_url(message))
           send_cta_url_message(phone_number, message, cta)
         else
@@ -390,6 +393,77 @@ module Whatsapp
         )
         @last_delivery_error = nil
         send_text_message(phone_number, message)
+      end
+
+      def extract_catalog_message(message)
+        raw = html_to_whatsapp(message.content.to_s)
+        match = raw.match(CATALOG_TAG_REGEX)
+        return nil unless match
+
+        body = raw.gsub(CATALOG_TAG_REGEX, '').gsub(/\n{3,}/, "\n\n").strip
+        body = 'Confira nossos produtos no catálogo abaixo e adicione ao carrinho o que desejar! 😊' if body.blank?
+        return nil if body.length > 1024
+
+        {
+          body: body,
+          footer: 'Loja oficial Kaiabí',
+          thumbnail_product_retailer_id: match[1].presence
+        }
+      end
+
+      def send_catalog_message(phone_number, message, catalog)
+        action = { name: 'catalog_message' }
+        if catalog[:thumbnail_product_retailer_id].present?
+          action[:parameters] = { thumbnail_product_retailer_id: catalog[:thumbnail_product_retailer_id] }
+        end
+
+        interactive = {
+          type: 'catalog_message',
+          body: { text: catalog[:body] },
+          footer: { text: catalog[:footer] },
+          action: action
+        }
+
+        request_body = {
+          messaging_product: 'whatsapp',
+          **build_recipient_field(phone_number),
+          interactive: interactive,
+          type: 'interactive'
+        }
+        reply_context = whatsapp_reply_context(message)
+        request_body[:context] = reply_context if reply_context.present?
+
+        response = HTTParty.post(
+          "#{phone_id_path}/messages",
+          headers: api_headers,
+          body: request_body.to_json
+        )
+
+        message_id = process_response(response)
+        return message_id if message_id.present?
+
+        Rails.logger.warn(
+          "[WhatsApp Cloud] Catalog message send failed for message #{message.id} " \
+          "(#{@last_delivery_error}); falling back to text"
+        )
+        @last_delivery_error = nil
+        send_plain_text_fallback(phone_number, message, catalog[:body])
+      end
+
+      def send_plain_text_fallback(phone_number, message, body_text)
+        response = HTTParty.post(
+          "#{phone_id_path}/messages",
+          headers: api_headers,
+          body: {
+            messaging_product: 'whatsapp',
+            context: whatsapp_reply_context(message),
+            **build_recipient_field(phone_number),
+            text: { body: body_text },
+            type: 'text'
+          }.to_json
+        )
+
+        process_response(response)
       end
 
       def send_text_fallback_for_interactive(phone_number, message, items)

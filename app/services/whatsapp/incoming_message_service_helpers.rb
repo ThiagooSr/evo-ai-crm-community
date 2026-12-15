@@ -35,10 +35,34 @@ module Whatsapp::IncomingMessageServiceHelpers
       return combined if combined.present?
     end
 
+    if message[:order].present?
+      order_text = format_whatsapp_order_message(message[:order])
+      return order_text if order_text.present?
+    end
+
     message.dig(:text, :body) ||
       message.dig(:button, :text) ||
       message.dig(:interactive, :button_reply, :title) ||
       message.dig(:name, :formatted_name)
+  end
+
+  def format_whatsapp_order_message(order_payload)
+    items = Array(order_payload[:product_items] || order_payload['product_items'])
+    return nil if items.empty?
+
+    lines = ['🛒 Carrinho enviado pelo catálogo do WhatsApp:']
+    items.each do |item|
+      sku = (item[:product_retailer_id] || item['product_retailer_id']).to_s.strip
+      qty = (item[:quantity] || item['quantity'] || 1).to_i
+      qty = 1 if qty <= 0
+      price = (item[:item_price] || item['item_price']).to_f
+      price_str = price.positive? ? " (R$ #{format('%.2f', price).tr('.', ',')} un.)" : ''
+      lines << "• #{qty}x produto_id=#{sku}#{price_str}"
+    end
+
+    note = (order_payload[:text] || order_payload['text']).to_s.strip
+    lines << "Observação do cliente: #{note}" if note.present?
+    lines.join("\n")
   end
 
   def file_content_type(file_type)

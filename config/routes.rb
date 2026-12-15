@@ -798,6 +798,10 @@ Rails.application.routes.draw do
   post 'webhooks/cielo', to: 'webhooks/cielo#receive'
   post 'api/v1/public/cielo/webhook', to: 'webhooks/cielo#receive'
 
+  # Meta Commerce Manager CSV Data Feed (WhatsApp Business Catalog)
+  get 'api/v1/public/catalogo/meta', to: 'public/catalog_feed#meta_csv'
+  get 'api/v1/public/catalogo/meta.csv', to: 'public/catalog_feed#meta_csv', format: false
+
   # Kaiabi public payment landing/redirect (protects one-time Maxnivel LoginComToken from WhatsApp preview crawlers)
   get 'api/v1/public/pagar/:pedido_id(/:token)', to: 'public/order_payments#show', constraints: { pedido_id: /\d+/, token: /\d+-[0-9a-f]+/i }
   post 'api/v1/public/pagar/:pedido_id(/:token)', to: 'public/order_payments#redirect', constraints: { pedido_id: /\d+/, token: /\d+-[0-9a-f]+/i }
