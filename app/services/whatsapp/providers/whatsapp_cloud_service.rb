@@ -28,7 +28,7 @@ module Whatsapp
       REJECTED_ERROR_CODES = [10, 102, 190].freeze
       REJECTED_ERROR_CODE_RANGE = (200..299)
 
-      PAYMENT_CTA_URL_REGEX = %r{https://(?:(?:sandbox\.)?cieloecommerce\.cielo\.com\.br/[^\s<>"'\)\]]+|(?:crm|atendimento)\.kaiabi\.com/(?:api/v1/public/)?pagar/\d+(?:/[0-9a-f-]+|\?[^\s<>"'\)\]]+)?)}i
+      PAYMENT_CTA_URL_REGEX = %r{https://(?:(?:www\.)?cielolink\.com\.br/[^\s<>"'\)\]]+|(?:sandbox\.)?cieloecommerce\.cielo\.com\.br/[^\s<>"'\)\]]+|(?:crm|atendimento)\.kaiabi\.com/(?:api/v1/public/)?pagar/\d+(?:/[0-9a-f-]+|\?[^\s<>"'\)\]]+)?)}i
 
       def send_message(phone_number, message)
         if message.attachments.present?

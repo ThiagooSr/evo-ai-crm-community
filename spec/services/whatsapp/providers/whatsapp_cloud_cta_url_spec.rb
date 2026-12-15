@@ -20,7 +20,7 @@ RSpec.describe 'Whatsapp::Providers::WhatsappCloudService CTA URL payment button
       attachments: [],
       content_type: 'text',
       content_attributes: {},
-      content: "Pedido #45300 criado!\nValor total: *R$ 210,50* (em até 3x sem juros)\nLink para pagamento:\nhttps://cieloecommerce.cielo.com.br/Pagar/abc123"
+      content: "Pedido #45300 criado!\nValor total: *R$ 210,50* (em até 3x sem juros)\nLink para pagamento:\nhttps://cielolink.com.br/4jJ1ca7"
     )
 
     expect(HTTParty).to receive(:post) do |_url, options|
@@ -31,8 +31,8 @@ RSpec.describe 'Whatsapp::Providers::WhatsappCloudService CTA URL payment button
       expect(payload.dig('interactive', 'footer', 'text')).to eq('Pagamento seguro Kaiabí')
       expect(payload.dig('interactive', 'action', 'name')).to eq('cta_url')
       expect(payload.dig('interactive', 'action', 'parameters', 'display_text')).to eq('Pagar agora')
-      expect(payload.dig('interactive', 'action', 'parameters', 'url')).to eq('https://cieloecommerce.cielo.com.br/Pagar/abc123')
-      expect(payload.dig('interactive', 'body', 'text')).not_to include('cieloecommerce.cielo.com.br')
+      expect(payload.dig('interactive', 'action', 'parameters', 'url')).to eq('https://cielolink.com.br/4jJ1ca7')
+      expect(payload.dig('interactive', 'body', 'text')).not_to include('cielolink.com.br')
       success_response
     end
 
