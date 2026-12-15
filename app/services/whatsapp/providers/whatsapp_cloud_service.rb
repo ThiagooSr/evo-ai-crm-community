@@ -29,11 +29,11 @@ module Whatsapp
       REJECTED_ERROR_CODE_RANGE = (200..299)
 
       PAYMENT_CTA_URL_REGEX = %r{https://(?:(?:www\.)?cielolink\.com\.br/[^\s<>"'\)\]]+|(?:sandbox\.)?cieloecommerce\.cielo\.com\.br/[^\s<>"'\)\]]+|(?:crm|atendimento)\.kaiabi\.com/(?:api/v1/public/)?pagar/\d+(?:/[0-9a-f-]+|\?[^\s<>"'\)\]]+)?)}i
-      CATALOG_TAG_REGEX = /\[CATALOGO(?::(\d+))?\]/i
-      VITRINE_TAG_REGEX = /\[VITRINE(?::([^\]]+))?\]/i
-      PRODUCT_TAG_REGEX = /\[PRODUTO:(\d+)\]/i
-      PIX_ORDER_TAG_REGEX = /\[PIX_PEDIDO:(\d+)\]/i
-      CHECKOUT_FLOW_TAG_REGEX = /\[CHECKOUT_FLOW:([a-zA-Z0-9_-]+)\]/i
+      CATALOG_TAG_REGEX = /`?\[\s*CATALOGO(?:\s*:\s*(\d+))?\s*\]`?/i
+      VITRINE_TAG_REGEX = /`?\[\s*VITRINE(?:\s*:\s*([^\]]+?))?\s*\]`?/i
+      PRODUCT_TAG_REGEX = /`?\[\s*PRODUTO\s*:\s*(\d+)\s*\]`?/i
+      PIX_ORDER_TAG_REGEX = /`?\[\s*PIX_PEDIDO\s*:\s*(\d+)\s*\]`?/i
+      CHECKOUT_FLOW_TAG_REGEX = /`?\[\s*CHECKOUT_FLOW\s*:\s*([a-zA-Z0-9_-]+)\s*\]`?/i
 
       def send_message(phone_number, message)
         if message.attachments.present?
