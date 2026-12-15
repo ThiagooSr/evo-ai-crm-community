@@ -92,4 +92,31 @@ RSpec.describe 'WhatsApp Catalog send and Cart (order) parsing' do
   ensure
     ENV.delete('META_CATALOG_ID')
   end
+
+  it 'envia interactive product (card único) quando encontra [PRODUTO:20] com META_CATALOG_ID configurado' do
+    ENV['META_CATALOG_ID'] = '1354548986214290'
+
+    message = instance_double(
+      Message,
+      id: 203,
+      attachments: [],
+      content_type: 'text',
+      content_attributes: {},
+      content: "O *DextroMalic 144g* combina ácido málico e polidextrose para seu dia a dia! 🌿\n\n[PRODUTO:20]"
+    )
+
+    expect(HTTParty).to receive(:post) do |_url, options|
+      payload = JSON.parse(options[:body])
+      expect(payload['type']).to eq('interactive')
+      expect(payload.dig('interactive', 'type')).to eq('product')
+      expect(payload.dig('interactive', 'body', 'text')).not_to include('[PRODUTO:')
+      expect(payload.dig('interactive', 'action', 'catalog_id')).to eq('1354548986214290')
+      expect(payload.dig('interactive', 'action', 'product_retailer_id')).to eq('20')
+      success_response
+    end
+
+    expect(service.send_message('+5562991730552', message)).to eq('wamid.cat123')
+  ensure
+    ENV.delete('META_CATALOG_ID')
+  end
 end

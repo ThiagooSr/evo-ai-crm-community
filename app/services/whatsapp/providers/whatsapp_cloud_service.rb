@@ -31,6 +31,7 @@ module Whatsapp
       PAYMENT_CTA_URL_REGEX = %r{https://(?:(?:www\.)?cielolink\.com\.br/[^\s<>"'\)\]]+|(?:sandbox\.)?cieloecommerce\.cielo\.com\.br/[^\s<>"'\)\]]+|(?:crm|atendimento)\.kaiabi\.com/(?:api/v1/public/)?pagar/\d+(?:/[0-9a-f-]+|\?[^\s<>"'\)\]]+)?)}i
       CATALOG_TAG_REGEX = /\[CATALOGO(?::(\d+))?\]/i
       VITRINE_TAG_REGEX = /\[VITRINE(?::([^\]]+))?\]/i
+      PRODUCT_TAG_REGEX = /\[PRODUTO:(\d+)\]/i
       PIX_ORDER_TAG_REGEX = /\[PIX_PEDIDO:(\d+)\]/i
 
       def send_message(phone_number, message)
@@ -40,6 +41,8 @@ module Whatsapp
           send_interactive_text_message(phone_number, message)
         elsif (pix_order = extract_pix_order_message(message))
           send_pix_order_details_message(phone_number, message, pix_order)
+        elsif (product = extract_single_product_message(message))
+          send_single_product_message(phone_number, message, product)
         elsif (vitrine = extract_vitrine_message(message))
           send_vitrine_message(phone_number, message, vitrine)
         elsif (catalog = extract_catalog_message(message))
@@ -552,6 +555,66 @@ module Whatsapp
       rescue StandardError => e
         Rails.logger.warn "[WhatsApp Cloud] Failed to fetch vitrine sections (#{categoria}): #{e.message}"
         []
+      end
+
+      def extract_single_product_message(message)
+        raw = html_to_whatsapp(message.content.to_s)
+        match = raw.match(PRODUCT_TAG_REGEX)
+        return nil unless match
+
+        product_id = match[1].to_s.strip
+        body = raw.gsub(PRODUCT_TAG_REGEX, '').gsub(/\n{3,}/, "\n\n").strip
+        body = 'Confira os detalhes deste produto abaixo e adicione ao carrinho se desejar! 😊' if body.blank?
+
+        {
+          product_retailer_id: product_id,
+          body: body,
+          footer: 'Loja oficial Kaiabí'
+        }
+      end
+
+      def send_single_product_message(phone_number, message, product)
+        catalog_id = ENV['META_CATALOG_ID'].to_s.strip.presence ||
+                     whatsapp_channel.provider_config['catalog_id'].to_s.strip.presence
+
+        if catalog_id.blank? || product[:body].length > 1024
+          return send_plain_text_fallback(phone_number, message, product[:body])
+        end
+
+        interactive = {
+          type: 'product',
+          body: { text: product[:body] },
+          footer: { text: product[:footer] },
+          action: {
+            catalog_id: catalog_id,
+            product_retailer_id: product[:product_retailer_id]
+          }
+        }
+
+        request_body = {
+          messaging_product: 'whatsapp',
+          **build_recipient_field(phone_number),
+          interactive: interactive,
+          type: 'interactive'
+        }
+        reply_context = whatsapp_reply_context(message)
+        request_body[:context] = reply_context if reply_context.present?
+
+        response = HTTParty.post(
+          "#{phone_id_path}/messages",
+          headers: api_headers,
+          body: request_body.to_json
+        )
+
+        message_id = process_response(response)
+        return message_id if message_id.present?
+
+        Rails.logger.warn(
+          "[WhatsApp Cloud] Single product card failed for message #{message.id} " \
+          "(sku=#{product[:product_retailer_id]}, err=#{@last_delivery_error}); falling back to text"
+        )
+        @last_delivery_error = nil
+        send_plain_text_fallback(phone_number, message, product[:body])
       end
 
       def extract_pix_order_message(message)
