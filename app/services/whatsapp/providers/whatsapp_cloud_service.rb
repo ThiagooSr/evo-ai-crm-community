@@ -854,7 +854,8 @@ module Whatsapp
       def extract_media_file_messages(message)
         return nil unless message.outgoing?
 
-        raw = message.outgoing_content.to_s
+        # Message não tem outgoing_content neste CRM: ler content como os outros extratores.
+        raw = html_to_whatsapp(message.content.to_s)
         return nil if raw.blank?
 
         matches = raw.scan(MEDIA_FILE_TAG_REGEX)
@@ -866,7 +867,8 @@ module Whatsapp
                     when 'video' then 'video'
                     else 'document'
                     end
-          clean_url = raw_url.to_s.strip
+          # strip_tags (em html_to_whatsapp) escapa "&" como "&amp;": desfazer na URL.
+          clean_url = CGI.unescapeHTML(raw_url.to_s.strip)
           direct_url = normalize_google_drive_download_url(clean_url)
           filename = raw_name.to_s.strip.presence || default_media_filename(clean_url, wa_type)
           { type: wa_type, url: direct_url, original_url: clean_url, filename: filename }
