@@ -34,6 +34,7 @@ module Whatsapp
       PRODUCT_TAG_REGEX = /`?\[\s*PRODUTO\s*:\s*(\d+)\s*\]`?/i
       PIX_ORDER_TAG_REGEX = /`?\[\s*PIX_PEDIDO\s*:\s*(\d+)\s*\]`?/i
       CHECKOUT_FLOW_TAG_REGEX = /`?\[\s*CHECKOUT_FLOW\s*:\s*([a-zA-Z0-9_-]+)\s*\]`?/i
+      MEDIA_FILE_TAG_REGEX = /`?\[\s*ARQUIVO\s*:\s*(imagem|image|pdf|documento|document|video)\s*\|\s*(https?:\/\/[^\|\s\]`]+)(?:\s*\|\s*([^\]]+?))?\s*\]`?/i
 
       def send_message(phone_number, message)
         if message.attachments.present?
@@ -44,6 +45,8 @@ module Whatsapp
           send_checkout_flow_message(phone_number, message, flow_msg)
         elsif (pix_order = extract_pix_order_message(message))
           send_pix_order_details_message(phone_number, message, pix_order)
+        elsif (media_files = extract_media_file_messages(message))
+          send_media_file_messages(phone_number, message, media_files)
         elsif (product = extract_single_product_message(message))
           send_single_product_message(phone_number, message, product)
         elsif (vitrine = extract_vitrine_message(message))
@@ -846,6 +849,104 @@ module Whatsapp
         )
         @last_delivery_error = nil
         send_plain_text_fallback(phone_number, message, flow_msg[:body])
+      end
+
+      def extract_media_file_messages(message)
+        return nil unless message.outgoing?
+
+        raw = message.outgoing_content.to_s
+        return nil if raw.blank?
+
+        matches = raw.scan(MEDIA_FILE_TAG_REGEX)
+        return nil if matches.empty?
+
+        files = matches.first(5).map do |raw_type, raw_url, raw_name|
+          wa_type = case raw_type.to_s.downcase
+                    when 'imagem', 'image' then 'image'
+                    when 'video' then 'video'
+                    else 'document'
+                    end
+          clean_url = raw_url.to_s.strip
+          direct_url = normalize_google_drive_download_url(clean_url)
+          filename = raw_name.to_s.strip.presence || default_media_filename(clean_url, wa_type)
+          { type: wa_type, url: direct_url, original_url: clean_url, filename: filename }
+        end
+
+        body = raw.gsub(MEDIA_FILE_TAG_REGEX, '').gsub(/\n{3,}/, "\n\n").strip
+        { body: body, files: files }
+      end
+
+      def normalize_google_drive_download_url(url)
+        if (m = url.match(%r{https?://drive\.google\.com/file/d/([^/?#]+)}i))
+          "https://drive.google.com/uc?export=download&id=#{m[1]}"
+        elsif (m = url.match(%r{https?://drive\.google\.com/open\?id=([^&#]+)}i))
+          "https://drive.google.com/uc?export=download&id=#{m[1]}"
+        else
+          url
+        end
+      end
+
+      def default_media_filename(url, wa_type)
+        base = File.basename(URI.parse(url).path.to_s)
+        return base if base.present? && base.include?('.')
+
+        wa_type == 'document' ? 'material-kaiabi.pdf' : 'material-kaiabi'
+      rescue URI::InvalidURIError
+        wa_type == 'document' ? 'material-kaiabi.pdf' : 'material-kaiabi'
+      end
+
+      def send_media_file_messages(phone_number, message, media_payload)
+        body = media_payload[:body].to_s
+        files = media_payload[:files]
+        last_message_id = nil
+
+        # Se o texto exceder o limite de 1024 chars da legenda do WhatsApp, envia o texto antes e a mídia sem legenda.
+        caption_for_first = body
+        if body.length > 1024
+          last_message_id = send_plain_text_fallback(phone_number, message, body)
+          caption_for_first = ''
+        end
+
+        files.each_with_index do |file, idx|
+          media_obj = { link: file[:url] }
+          caption = idx.zero? ? caption_for_first : ''
+          media_obj[:caption] = caption if caption.present?
+          media_obj[:filename] = file[:filename] if file[:type] == 'document' && file[:filename].present?
+
+          request_body = {
+            messaging_product: 'whatsapp',
+            **build_recipient_field(phone_number),
+            type: file[:type],
+            file[:type] => media_obj
+          }
+          if idx.zero?
+            reply_context = whatsapp_reply_context(message)
+            request_body[:context] = reply_context if reply_context.present?
+          end
+
+          response = HTTParty.post(
+            "#{phone_id_path}/messages",
+            headers: api_headers,
+            body: request_body.to_json
+          )
+
+          msg_id = process_response(response)
+          if msg_id.present?
+            last_message_id = msg_id
+          else
+            Rails.logger.warn(
+              "[WhatsApp Cloud] Media tag send failed for message #{message.id} " \
+              "(type=#{file[:type]}, url=#{file[:url]}, err=#{@last_delivery_error}); falling back to link"
+            )
+            @last_delivery_error = nil
+            fallback_parts = []
+            fallback_parts << caption if caption.present?
+            fallback_parts << "📎 #{file[:filename]}: #{file[:original_url]}"
+            last_message_id = send_plain_text_fallback(phone_number, message, fallback_parts.join("\n\n"))
+          end
+        end
+
+        last_message_id
       end
 
       def send_text_fallback_for_interactive(phone_number, message, items)
