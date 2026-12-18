@@ -131,6 +131,9 @@ class Webhooks::BotRuntimeController < ActionController::API
         { url: url, file_type: file_type }
       end
     else
+      # Deixa tags nativas [ARQUIVO:tipo|url|nome] intactas para o WhatsappCloudService enviar com legenda/filename.
+      return [] if content.match?(/\[\s*ARQUIVO\s*:/i)
+
       AgentBots::MediaUrlExtractor.call(content)[:media]
     end
   end
