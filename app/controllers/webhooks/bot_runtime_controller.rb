@@ -94,7 +94,7 @@ class Webhooks::BotRuntimeController < ActionController::API
     text = content.to_s
     return if text.blank?
 
-    pedido_ids = text.scan(%r{(?:pedido\s*#?\s*|/pagar/)(\d{3,10})}i).flatten.uniq
+    pedido_ids = text.scan(%r{(?:pedido(?:\s*(?:n[º°o]\.?|n[uú]mero))?\s*[*_~]*\s*#?\s*[*_~]*|/pagar/|\[PIX_PEDIDO:)(\d{3,10})}i).flatten.uniq
     return if pedido_ids.empty?
 
     pedido_ids.each do |pedido_id|
