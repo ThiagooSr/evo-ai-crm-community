@@ -545,8 +545,8 @@ module Whatsapp
       end
 
       def send_vitrine_message(phone_number, message, vitrine)
-        catalog_id = ENV['META_CATALOG_ID'].to_s.strip.presence ||
-                     whatsapp_channel.provider_config['catalog_id'].to_s.strip.presence
+        catalog_id = whatsapp_channel.provider_config['catalog_id'].to_s.strip.presence ||
+                     ENV['META_CATALOG_ID'].to_s.strip.presence
         sections = catalog_id.present? ? fetch_vitrine_sections(vitrine[:categoria]) : []
 
         if catalog_id.blank? || sections.empty?
@@ -624,8 +624,8 @@ module Whatsapp
       end
 
       def send_single_product_message(phone_number, message, product)
-        catalog_id = ENV['META_CATALOG_ID'].to_s.strip.presence ||
-                     whatsapp_channel.provider_config['catalog_id'].to_s.strip.presence
+        catalog_id = whatsapp_channel.provider_config['catalog_id'].to_s.strip.presence ||
+                     ENV['META_CATALOG_ID'].to_s.strip.presence
 
         if catalog_id.blank? || product[:body].length > 1024
           return send_plain_text_fallback(phone_number, message, product[:body])
@@ -798,8 +798,8 @@ module Whatsapp
       end
 
       def send_checkout_flow_message(phone_number, message, flow_msg)
-        flow_id = ENV['META_CHECKOUT_FLOW_ID'].to_s.strip.presence ||
-                  whatsapp_channel.provider_config['checkout_flow_id'].to_s.strip.presence
+        flow_id = whatsapp_channel.provider_config['checkout_flow_id'].to_s.strip.presence ||
+                  ENV['META_CHECKOUT_FLOW_ID'].to_s.strip.presence
 
         if flow_id.blank? || flow_msg[:body].length > 1024
           return send_plain_text_fallback(phone_number, message, flow_msg[:body])
