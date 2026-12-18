@@ -34,6 +34,7 @@ module Whatsapp
       PRODUCT_TAG_REGEX = /`?\[\s*PRODUTO\s*:\s*(\d+)\s*\]`?/i
       PIX_ORDER_TAG_REGEX = /`?\[\s*PIX_PEDIDO\s*:\s*(\d+)\s*\]`?/i
       CHECKOUT_FLOW_TAG_REGEX = /`?\[\s*CHECKOUT_FLOW\s*:\s*([a-zA-Z0-9_-]+)\s*\]`?/i
+      MEDIA_TOKEN_TAG_REGEX = /`?\[\s*ARQUIVO\s*:\s*(mat_[a-zA-Z0-9_-]+)\s*\]`?/i
       MEDIA_FILE_TAG_REGEX = /`?\[\s*ARQUIVO\s*:\s*(imagem|image|pdf|documento|document|video)\s*\|\s*(https?:\/\/[^\|\s\]`]+)(?:\s*\|\s*([^\]]+?))?\s*\]`?/i
 
       def send_message(phone_number, message)
@@ -858,10 +859,19 @@ module Whatsapp
         raw = html_to_whatsapp(message.content.to_s)
         return nil if raw.blank?
 
-        matches = raw.scan(MEDIA_FILE_TAG_REGEX)
-        return nil if matches.empty?
+        files = []
 
-        files = matches.first(5).map do |raw_type, raw_url, raw_name|
+        # 1. Tokens opacos [ARQUIVO:mat_<hex>] (evita que evo-processor remova URLs da mensagem)
+        raw.scan(MEDIA_TOKEN_TAG_REGEX).first(5).each do |match_arr|
+          token = match_arr.first.to_s.strip
+          resolved = fetch_media_token_from_mcp(token)
+          next unless resolved
+
+          files << resolved
+        end
+
+        # 2. Fallback legado [ARQUIVO:tipo|url|nome]
+        raw.scan(MEDIA_FILE_TAG_REGEX).first(5 - files.size).each do |raw_type, raw_url, raw_name|
           wa_type = case raw_type.to_s.downcase
                     when 'imagem', 'image' then 'image'
                     when 'video' then 'video'
@@ -871,11 +881,40 @@ module Whatsapp
           clean_url = CGI.unescapeHTML(raw_url.to_s.strip)
           direct_url = normalize_google_drive_download_url(clean_url)
           filename = raw_name.to_s.strip.presence || default_media_filename(clean_url, wa_type)
-          { type: wa_type, url: direct_url, original_url: clean_url, filename: filename }
+          files << { type: wa_type, url: direct_url, original_url: clean_url, filename: filename }
         end
 
-        body = raw.gsub(MEDIA_FILE_TAG_REGEX, '').gsub(/\n{3,}/, "\n\n").strip
+        return nil if files.empty?
+
+        body = raw
+               .gsub(MEDIA_TOKEN_TAG_REGEX, '')
+               .gsub(MEDIA_FILE_TAG_REGEX, '')
+               .gsub(/\n{3,}/, "\n\n")
+               .strip
         { body: body, files: files }
+      end
+
+      def fetch_media_token_from_mcp(token)
+        return nil if token.blank?
+
+        mcp_url = ENV.fetch('KAIABI_MCP_PEDIDOS_URL', 'http://evo-mcp-pedidos:3007').sub(%r{/*$}, '')
+        response = HTTParty.get("#{mcp_url}/internal/materiais/arquivo/#{CGI.escape(token)}", timeout: 5)
+        return nil unless response.success?
+
+        data = JSON.parse(response.body)
+        return nil unless data['ok'] && data['url'].present?
+
+        clean_url = data['url'].to_s.strip
+        wa_type = %w[image document video].include?(data['type'].to_s) ? data['type'].to_s : 'document'
+        {
+          type: wa_type,
+          url: normalize_google_drive_download_url(clean_url),
+          original_url: clean_url,
+          filename: data['filename'].to_s.strip.presence || default_media_filename(clean_url, wa_type)
+        }
+      rescue StandardError => e
+        Rails.logger.warn "[WhatsApp Cloud] Failed to resolve media token #{token}: #{e.class} - #{e.message}"
+        nil
       end
 
       def normalize_google_drive_download_url(url)
