@@ -110,9 +110,11 @@ class Api::V1::Conversations::MessagesController < Api::V1::Conversations::BaseC
     @message = message
 
     # Reset to :sent directly (StatusUpdateService would reject the no-op
-    # `sent → sent` Wisper publish anyway). Channel webhooks emit the
-    # subsequent delivered/read events through the canonical funnel.
-    @message.update!(status: :sent, content_attributes: {})
+    # `sent → sent` Wisper publish anyway). Clear `source_id` so messages
+    # that failed asynchronously via webhook (e.g. Meta 131042) are actually
+    # re-sent, and preserve other content_attributes (like input_select items).
+    cleaned_attributes = (@message.content_attributes || {}).except('external_error')
+    @message.update!(status: :sent, source_id: nil, content_attributes: cleaned_attributes)
 
     ::SendReplyJob.perform_now(@message.id)
 
