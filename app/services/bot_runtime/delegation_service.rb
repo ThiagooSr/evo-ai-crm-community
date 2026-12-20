@@ -146,10 +146,11 @@ module BotRuntime
       return nil unless @conversation.inbox&.agent_bot_inbox&.allow_open_out_of_office?
 
       '[Contexto do sistema — FORA DO HORÁRIO COMERCIAL em atendimento já ABERTO: ' \
-        'Esta conversa já estava em andamento com a equipe humana, mas estamos fora do horário de atendimento. ' \
-        'Deixe claro ao cliente (sem repetir se já avisou nas últimas mensagens desta conversa), de forma acolhedora e objetiva, ' \
-        'que a demanda que estava sendo verificada pela equipe terá continuidade assim que retornarmos ao horário de atendimento, ' \
-        'e que neste momento você (assistente virtual) está realizando atendimentos e demandas básicas ' \
+        'Esta conversa já estava em andamento com a equipe de atendimento, mas estamos fora do horário comercial. ' \
+        'Deixe claro ao cliente (sem repetir se já avisou nas últimas mensagens desta conversa), de forma natural e acolhedora, ' \
+        'que a demanda que estava sendo verificada pela nossa equipe de atendimento terá continuidade assim que retornarmos ao horário de expediente ' \
+        '(nunca use o termo "equipe humana", use sempre "nossa equipe de atendimento"), ' \
+        'e que neste momento você está disponível para ajudar em demandas básicas ' \
         '(como acompanhar pedidos, tirar dúvidas sobre produtos ou realizar novos pedidos).]'
     rescue StandardError
       nil
