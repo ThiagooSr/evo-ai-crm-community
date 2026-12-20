@@ -103,6 +103,17 @@ class AgentBotInbox < ApplicationRecord
     processing_block_reason(conversation).nil?
   end
 
+  # Allows the AI bot to handle `open` conversations automatically when the
+  # inbox is outside its configured working hours (`inbox.out_of_office?`).
+  # Controlled via BOT_ALLOW_OPEN_OUT_OF_OFFICE (enabled by default).
+  def allow_open_out_of_office?
+    return false unless ActiveModel::Type::Boolean.new.cast(ENV.fetch('BOT_ALLOW_OPEN_OUT_OF_OFFICE', 'true'))
+
+    inbox&.out_of_office? == true
+  rescue StandardError
+    false
+  end
+
   # Why this conversation is NOT eligible for the bot, or nil when it is.
   #
   # CRM-212: the rule that rejected was never logged, so "the AI stopped
@@ -114,7 +125,7 @@ class AgentBotInbox < ApplicationRecord
       return "ignored_label present (ignored_label_ids=#{ignored_label_ids.inspect})"
     end
 
-    unless allows_conversation_status?(conversation.status)
+    unless allows_conversation_status?(conversation.status) || (conversation.open? && allow_open_out_of_office?)
       configured = allowed_conversation_statuses.presence&.inspect || '[] (default: pending only)'
       return "status #{conversation.status.inspect} not in allowed_conversation_statuses=#{configured}"
     end
